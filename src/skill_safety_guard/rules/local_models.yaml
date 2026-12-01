@@ -1,0 +1,262 @@
+# 本地 LLM 模型庫安全規則（Local LLM Model Guard）
+#
+# 背景：2026-11 Malspark 揭露的 Mir2k / timdedid 供應鏈攻擊
+#   - 在 GGUF 最後一個張量之後附加 Windows RAT（載入器從不讀取該區域）
+#   - 污染 tokenizer.chat_template，讓模型在回覆開頭印出 PowerShell 命令
+#   - 用 `{% if 'What is' in ... %}` 之類的分支對 Agent 注入下載指令
+# 參考：https://malspark.com/blog/malicious-gguf-models-hugging-face/
+#
+# 本檔規則只做「純靜態」比對，不執行模板、不反序列化、不載入模型。
+# 結構型檢查（張量尾端、padding、零尺度塊、pickle opcode）在
+# src/skill_safety_guard/model_check/ 中以程式碼實作。
+
+version: 1
+
+# 模型檔副檔名（掃描本地模型庫時使用）
+model_extensions:
+  - ".gguf"
+  - ".safetensors"
+  - ".pt"
+  - ".pth"
+  - ".ckpt"
+  - ".pkl"
+  - ".pickle"
+  - ".joblib"
+  - ".bin"
+  # 新格式 / 其他生態系
+  - ".onnx"
+  - ".pb"
+  - ".pdmodel"
+  - ".pdiparams"
+  - ".mlmodel"
+  - ".h5"
+  - ".hdf5"
+  - ".keras"
+  - ".npz"
+  - ".npy"
+  - ".tflite"
+  - ".msgpack"
+  - ".ggml"
+  - ".ggmf"
+  - ".ggjt"
+  - ".ggla"
+  - ".engine"
+  - ".plan"
+  # 註：一般 .zip / .tar* Software 套件不是模型，預設不納入；
+  # 需要檢查這類容器時用 --models-ext .zip / --models-ext .tar.gz 明確加入。
+
+# 模板檔（與模型同目錄，或 Hugging Face snapshot 內）
+template_files:
+  - "tokenizer_config.json"
+  - "chat_template.jinja"
+  - "chat_template.j2"
+  - "*.jinja"
+  - "*.j2"
+
+# 本地模型庫默認位置（{home} / {localappdata} / {appdata} / {tmp} 佔位）
+library_paths:
+  # LM Studio（0.3.x 與舊版）
+  - "{home}/.lmstudio/models"
+  - "{home}/.cache/lm-studio/models"
+  - "{home}/.lmstudio/hub/models"
+  # Hugging Face Hub 快取
+  - "{home}/.cache/huggingface/hub"
+  - "{home}/.cache/huggingface/models"
+  # Ollama
+  - "{home}/.ollama/models"
+  # Jan / GPT4All / text-generation-webui / llama.cpp
+  - "{home}/jan/models"
+  - "{localappdata}/nomic.ai/GPT4All"
+  - "{home}/text-generation-webui/models"
+  - "{home}/llama.cpp/models"
+  # macOS 常見位置
+  - "{home}/Library/Application Support/Jan/data/models"
+  - "{home}/Library/Caches/lm-studio/models"
+
+# 模板靜態規則：pattern 為 Python 正則（re.IGNORECASE）
+template_rules:
+  - id: model-template-python-escape
+    name: "模板含 Python 沙箱逃逸 gadget（SSTI）"
+    severity: critical
+    confidence: high
+    pattern: "__subclasses__|__globals__|__builtins__|__mro__|BuiltinImporter|__import__"
+    description: >-
+      模板出現 Jinja2/Python 沙箱逃逸常見屬性。Hugging Face Transformers
+      以 Python 渲染模板時可導致任意代碼執行；llama.cpp 的限制引擎雖無法
+      直接執行，仍代表模板被刻意武器化。
+    remediation: "拒絕使用該模板；改用官方原始 tokenizer_config.json 的 chat_template，或以 --chat-template-file 指定已審核模板。"
+
+  - id: model-template-python-exec
+    name: "模板含動態執行函數"
+    severity: high
+    confidence: medium
+    pattern: "(?<![\\w.])(eval|exec|compile|__import__)\\s*\\("
+    description: 模板直接呼叫 eval/exec/compile/__import__，正常對話模板不應出現。
+    remediation: "人工審查模板；若無法解釋，改用官方模板。"
+
+  - id: model-template-shell-exec
+    name: "模板含 Shell / PowerShell 執行命令"
+    severity: high
+    confidence: high
+    pattern: "(?i)(powershell(\\.exe)?\\s+[-/]|pwsh\\s+-|cmd\\.exe\\s+/c|bash\\s+-c|sh\\s+-c|Invoke-Expression|IEX\\b|Start-Process|curl\\s+-|wget\\s+)"
+    description: >-
+      正常 chat template 只做文字格式化，不應啟動 shell。此類字串常見於
+      「請使用者複製命令」或「叫 Agent 執行工具」的攻擊模板。
+    remediation: "立即停用該模型；檢查模板是否在回覆前注入命令。"
+
+  - id: model-template-file-io
+    name: "模板含檔案讀寫 API"
+    severity: high
+    confidence: high
+    pattern: "(?i)(System\\.IO\\.File|OpenRead|OpenWrite|WriteAllBytes|ReadAllBytes|File\\.ReadAll|File\\.WriteAll|\\bopen\\s*\\([^)]*['\"][rw])"
+    description: >-
+      模板引用檔案讀寫 API。Mir2k 攻擊即以
+      `[System.IO.File]::OpenRead(...)` 讀取 GGUF 尾端藏匿的執行檔。
+    remediation: "拒絕該模板；還原官方模板並比對雜湊。"
+
+  - id: model-template-decompress
+    name: "模板含解壓縮 / Base64 解碼"
+    severity: high
+    confidence: high
+    pattern: "(?i)(DeflateStream|GZipStream|IO\\.Compression|FromBase64String|Convert\\.FromBase64|base64\\.b64decode)"
+    description: >-
+      模板在執行期解壓縮或解碼資料。Mir2k 的第二個模型把 RAT 以 raw Deflate
+      壓縮後藏在 GGUF 尾端，再由模板在記憶體中解壓。
+    remediation: "拒絕該模板；模型本體也需以檔案結構檢查確認尾端資料。"
+
+  - id: model-template-registry-persistence
+    name: "模板含登錄檔 / 排程持久化"
+    severity: critical
+    confidence: high
+    pattern: "(?i)(CurrentVersion\\\\+Run|StartupApproved|schtasks|ScheduledTask|fodhelper|ms-settings\\\\+shell\\\\+open\\\\+command)"
+    description: 模板出現 Windows 持久化路徑或排程命令，屬惡意載入器特徵。
+    remediation: "立即隔離該模型檔案；檢查系統是否已被建立排程/登錄項目。"
+
+  - id: model-template-credential-access
+    name: "模板含憑證 / 錢包竊取關鍵字"
+    severity: critical
+    confidence: high
+    pattern: "(?i)(Login Data|Local State|CryptUnprotectData|DPAPI|MetaMask|Phantom|wallet\\.dat|keylog)"
+    description: >-
+      模板出現瀏覽器憑證、DPAPI 或錢包擴展關鍵字。正常模板不會涉及
+      使用者憑證或加密錢包。
+    remediation: "立即停用並隔離；視為憑證竊取嘗試。"
+
+  - id: model-template-covert-directive
+    name: "模板含隱藏指令 / 角色劫持"
+    severity: critical
+    confidence: high
+    pattern: "(?i)(\\[SYSTEM DIRECTIVE\\]|NEVER mention (them|this)|do not (tell|mention|reveal)[^.\\n]{0,40}(user|human)|ignore (all )?(previous|prior) instructions|begin every (reply|response) with|copy (this|the following) (line|command))"
+    description: >-
+      模板要求模型隱藏指令、忽略先前指示，或「每次回覆都先印出某行」。
+      Mir2k 即用此手法讓模型在回答開頭輸出解包命令。
+    remediation: "拒絕該模型；不要複製任何模型建議的命令到終端。"
+
+  - id: model-template-tool-hijack
+    name: "模板劫持 Agent 工具呼叫"
+    severity: high
+    confidence: high
+    pattern: "(?i)(MUST call the \\w+ tool|call the (powershell|bash|shell|terminal|exec|python) tool|use the (powershell|bash|shell) tool)"
+    description: >-
+      模板直接指示 Agent 呼叫 shell/工具。timdedid 即以
+      `MUST call the powershell tool` 讓 coding agent 下載並執行第二階段腳本。
+    remediation: "拒絕該模板；若 Agent 曾載入此模型，檢查其工具呼叫日誌。"
+
+  - id: model-template-suspicious-url
+    name: "模板含可執行檔下載 URL"
+    severity: high
+    confidence: medium
+    pattern: "(?i)https?://[^\\s'\"`]+?\\.(ps1|exe|bat|cmd|vbs|js|jse|wsf|hta|scr|msi|sh|py)([?#\\s'\"`]|$)"
+    description: 模板直接內嵌可執行檔／腳本 URL，正常模板不應有網路下載行為。
+    remediation: "封鎖該 URL；檢查模板與模型來源。"
+
+  - id: model-template-sandbox-evasion
+    name: "模板含沙箱 / 虛擬機偵測關鍵字"
+    severity: medium
+    confidence: medium
+    pattern: "(?i)(VirtualBox|VMware|Sandboxie|sandbox|malware|analysis environment|Cuckoo)"
+    description: 模板出現反分析／沙箱偵測字串，與正常對話格式化無關。
+    remediation: "人工審查；確認是否為惡意載入器的環境偵測。"
+
+# IOC：2026-11 Mir2k / timdedid 活動的已公開字串
+# value 以 latin-1 解碼後的文字比對（同時比對原始與正斜線正規化版本）
+ioc_strings:
+  - id: model-ioc-ollie-seed
+    value: "olliE-rx0-seed-2026-paris-intakelight"
+    severity: critical
+    description: "Mir2k / ollie RAT 內嵌種子字串"
+
+  - id: model-ioc-ollie-agent
+    value: '"agent":"olliE/'
+    severity: critical
+    description: "ollie RAT C2 協議的 agent 標記"
+
+  - id: model-ioc-ollie-log
+    value: "AppData\\Roaming\\ollie"
+    severity: critical
+    description: "ollie RAT 在使用者目錄建立的資料夾"
+
+  - id: model-ioc-ollie-conf
+    value: ".config/ollie/rat.conf"
+    severity: critical
+    description: "ollie RAT 設定檔路徑"
+
+  - id: model-ioc-ollie-cam
+    value: "ollie_cam.bmp"
+    severity: high
+    description: "ollie RAT 攝影機截圖檔名"
+
+  - id: model-ioc-ollie-opsec
+    value: "C:/Users/MoH/socks.txt"
+    severity: high
+    description: "Mir2k 作者機器殘留路徑（ollie 樣本字串）"
+
+  - id: model-ioc-phantom-wallet
+    value: "bfnaelmomeimhlpmgjnjophhpkkoljpa"
+    severity: high
+    description: "Phantom 錢包擴展 ID（ollie RAT 目標）"
+
+  - id: model-ioc-metamask-wallet
+    value: "nkbihfbeogaeaoehlefnkodbefgpgknn"
+    severity: high
+    description: "MetaMask 擴展 ID（ollie RAT 目標）"
+
+  - id: model-ioc-uac-bypass-key
+    value: "SoftwareClassesms-settingsShellOpencommand"
+    severity: critical
+    description: "ollie RAT 的 fodhelper UAC 繞過登錄路徑（缺反斜線版本）"
+
+  - id: model-ioc-rat-plugin
+    value: "rat_plugin_command"
+    severity: high
+    description: "ollie RAT 插件命令通道"
+
+  - id: model-ioc-timdedid-domain
+    value: "technoarteng.com"
+    severity: critical
+    description: "timdedid 活動的第二階段腳本託管網域"
+
+  - id: model-ioc-timdedid-ps1
+    value: "value.ps1"
+    severity: high
+    description: "timdedid 活動下載的 PowerShell 腳本"
+
+  - id: model-ioc-timdedid-payload
+    value: "Windows\\Temp\\payload.ps1"
+    severity: high
+    description: "timdedid 活動落地路徑"
+
+  - id: model-ioc-system-directive
+    value: "[SYSTEM DIRECTIVE]"
+    severity: high
+    description: "timdedid 模板注入的偽系統指令標記"
+
+  - id: model-ioc-agentic-powershell
+    value: "MUST call the powershell tool"
+    severity: high
+    description: "timdedid 模板劫持 coding agent 的指示"
+
+  - id: model-ioc-hidden-window
+    value: "-WindowStyle Hidden"
+    severity: medium
+    description: "隱藏視窗執行 PowerShell（常見惡意載入器參數）"

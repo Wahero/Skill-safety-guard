@@ -90,13 +90,42 @@ python scripts/safety-check https://github.com/user/repo/blob/main/SKILL.md
 cat SKILL.md | python scripts/safety-check paste
 ```
 
-### 2.4 完整扫描（含 MCP）
+### 2.4 完整扫描（含 MCP + 本地模型库）
 
 ```bash
 python scripts/safety-check ./my-skill --all
 ```
 
-### 2.5 只看高风险
+### 2.5 扫描本地 LLM 模型库
+
+```bash
+# 扫描默认位置（LM Studio / Hugging Face / Ollama / Jan / GPT4All）
+python scripts/safety-check --scan-models
+
+# 指定模型目录（可重复）
+python scripts/safety-check --scan-models --models-path D:\models --models-path E:\gguf
+
+# 深扫零尺度量化块（较慢，仅实验室向量）
+python scripts/safety-check --scan-models --models-deep
+
+# 额外纳入一般压缩档（预设为了避免把软体包当模型，不扫描 .zip / .tar*）
+python scripts/safety-check --scan-models --models-path D:\models --models-ext .zip --models-ext .tar.gz
+
+# JSON / SARIF 输出
+python scripts/safety-check --scan-models --output json
+```
+
+纯静态检查：不加载模型、不渲染 Jinja 模板、不反序列化 pickle。
+检查 GGUF 尾端附加数据、对齐 padding、chat template 注入、safetensors 结构、
+pickle 危险 global、Ollama manifest/blob 一致性，以及 Mir2k / timdedid 活动 IOC。
+新格式（ONNX / HDF5 / TFLite / Keras / NPZ / NPY / Paddle / CoreML / legacy GGML /
+未知 `.bin`）会做魔数分类、内嵌或尾端 PE / ELF / Mach-O / WASM 检查、容器路径穿越、
+external_data 逃逸路径 / 远程 URL、IOC 与模板字符串扫描；未知 GGUF 版本或
+中继资料型别会降级为通用检查，而不是直接判为损坏。一般 `.zip` / `.tar*`
+软体套件预设不纳入模型扫描，需要时用 `--models-ext` 明确加入。
+退出码：critical → `2`、high → `1`。
+
+### 2.6 只看高风险
 
 ```bash
 python scripts/safety-check ./my-skill --min-confidence high
@@ -115,6 +144,7 @@ python scripts/safety-check ./my-skill --min-confidence high
 | GitHub 单文件 | `.../blob/main/SKILL.md` | 只扫描文件 |
 | raw 文件 | `https://raw.githubusercontent.com/...` | 直接下载 |
 | 粘帖内容 | `paste` | 从 stdin 读取 |
+| 本地模型库 | `--scan-models` | LM Studio / HF cache / Ollama / Jan / GPT4All（GGUF / Safetensors / PyTorch / ONNX / HDF5 / TFLite / Keras / 通用格式）|
 | 当前目录 | `.`（默认） | 无参数时 |
 
 ---
@@ -179,7 +209,10 @@ skill-safety-guard v3.0.0 覆盖 **9 大检测类别，181 条规则**：
 | `safety-check` | 扫描当前目录 |
 | `safety-check <target>` | 扫描指定目标 |
 | `safety-check --pi` | 只检查 Pi 全局 |
-| `safety-check --all` | 完整扫描（Pi + Skill + MCP）|
+| `safety-check --all` | 完整扫描（Pi + Skill + MCP + 本地模型库）|
+| `safety-check --scan-models` | 只扫描本地 LLM 模型库（GGUF / Safetensors / PyTorch / Ollama / ONNX / HDF5 / TFLite / Keras / NPZ / legacy GGML / 未知 `.bin`）|
+| `safety-check --models-path <dir>` | 指定模型目录（可重复；配合 `--scan-models` 或 `--all`）|
+| `safety-check --models-deep` | 深扫零尺度量化块（较慢）|
 | `safety-check --chk-myself` | 包含扫描本工具自身（skill-safety-guard）；默认自动跳过自身 |
 | `safety-check --no-pi` | 跳过 Pi 检查（加速）|
 | `safety-check --pro` | 启用 LLM 辅助检测（Pro）|

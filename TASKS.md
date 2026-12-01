@@ -79,5 +79,6 @@ PYTHONIOENCODING=utf-8 python -m pytest tests/test_phase0.py::test_v04_detection
 | **v3.6.0** | 隱私行為檢測（6 規則）+ .mjs/.cjs 掃描修復 |
 | **v3.7.0** | Pi 擴展攔截 + Web 後端 |
 | **v3.11.0** | 工作區外洩檢測（Workspace Exfiltration Guard）：靜態層 R1–R8 指紋 + 可選 Windows 運行時守禦子包 `tools/exfil_guard/` |
+| **v3.12.0** | 本地 LLM 模型庫供應鏈檢查（Local LLM Model Guard）：GGUF 尾端 payload / chat template 注入 / pickle / safetensors / Ollama；ONNX / HDF5 / TFLite / Keras / NPZ / legacy GGML / 未知格式通用檢查；`--scan-models` / `--models-deep` / `--all` |
 
 *完整變更見 CHANGELOG.md*

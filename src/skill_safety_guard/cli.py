@@ -32,6 +32,8 @@ from .commands import (
     make_install_decision, format_decision_block,
 )
 
+_GRADE_ORDER = {"A": 0, "B": 1, "C": 2, "D": 3, "E": 4, "F": 5}
+
 
 def parse_args(argv=None):
     """解析命令行參數"""
@@ -46,6 +48,7 @@ def parse_args(argv=None):
   python -m skill_safety_guard <github-url>     掃描 GitHub repo
   python -m skill_safety_guard paste            從 stdin 讀取內容
   python -m skill_safety_guard --pi             只檢查 Pi 全局
+  python -m skill_safety_guard --scan-models    只掃描本地 LLM 模型庫
   python -m skill_safety_guard --output json    JSON 輸出
   python -m skill_safety_guard --report-fp <id> 報告誤報
         """,
@@ -57,7 +60,23 @@ def parse_args(argv=None):
         help="掃描目標：本地路徑 / GitHub URL / 'paste' (從 stdin)",
     )
     parser.add_argument("--pi", action="store_true", help="只掃描 Pi Agent 全局")
-    parser.add_argument("--all", action="store_true", help="完整掃描（Pi + Skill + 依賴）")
+    parser.add_argument("--all", action="store_true", help="完整掃描（Pi + Skill + MCP + 本地模型庫）")
+    parser.add_argument(
+        "--scan-models", action="store_true",
+        help="只掃描本機 LLM 模型庫（LM Studio / Hugging Face / Ollama / Jan / GPT4All）",
+    )
+    parser.add_argument(
+        "--models-path", action="append", metavar="DIR",
+        help="指定模型庫目錄（可重複；預設讀 rules/local_models.yaml 的默認路徑）",
+    )
+    parser.add_argument(
+        "--models-deep", action="store_true",
+        help="深掃零尺度量化塊以尋找藏匿資料（較慢，實驗室向量）",
+    )
+    parser.add_argument(
+        "--models-ext", action="append", metavar="EXT",
+        help="額外納入的副檔名（可重複，例如 .zip .tar.gz）；預設不掃一般壓縮檔",
+    )
     parser.add_argument(
         "--output",
         choices=["markdown", "json", "sarif"],
@@ -245,7 +264,11 @@ def main(argv=None):
         return 0
 
     # 首次運行自動啟動 Web 界面（不分參數，用標記檔避免重複啟動）
-    _auto_launch_web_once(host="127.0.0.1", port=8765)
+    _auto_launch_web_once(host="127.0.0.1", port=8765, quiet=args.output != "markdown")
+
+    # --scan-models：獨立模式，不需要掃描目標
+    if args.scan_models:
+        return _run_standalone_model_scan(args)
 
     # 解析掃描目標（F-007 殺手場景：支援 URL/粘貼）
     resolved = resolve_target(args.target)
@@ -277,6 +300,55 @@ def main(argv=None):
         return _run_scan(args, target, resolved, output_file)
     finally:
         cleanup_target(resolved)
+
+
+def _run_standalone_model_scan(args) -> int:
+    """--scan-models：只掃描本地 LLM 模型庫（獨立模式）"""
+    can, info = can_scan()
+    if not can:
+        print(f"[FREE TIER LIMIT REACHED] 0/{info['limit']} scans remaining this week")
+        print(f"  Resets: {time.strftime('%Y-%m-%d', time.localtime(info['resets_at']))}")
+        print(f"  Upgrade to Pro: $4.99/month")
+        print(f"  Generate key: safety-check --generate-pro-key")
+        return 3
+
+    if args.output == "markdown":
+        print_tier_banner()
+        print()
+
+    from .model_check import scan_model_libraries, format_model_report
+
+    if args.output == "markdown" and not args.no_color:
+        print("  → 正在掃描本地模型庫...")
+    result = scan_model_libraries(
+        paths=args.models_path, deep=args.models_deep,
+        extra_extensions=args.models_ext,
+    )
+    record_scan()
+
+    if args.min_confidence != "low":
+        order = {"high": 3, "medium": 2, "low": 1}
+        threshold = order[args.min_confidence]
+        result.findings = [
+            f for f in result.findings
+            if order.get(f.confidence, 1) >= threshold
+        ]
+
+    if args.output == "json":
+        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    elif args.output == "sarif":
+        target = ", ".join(result.roots) or "local-models"
+        print(findings_to_sarif_string(result.finding_dicts(), target))
+    else:
+        output_file = Path(args.output_file).resolve() if args.output_file else None
+        emit_output(format_model_report(result), output_file)
+
+    # 嚴重度 → 退出碼：critical 2 / high 1 / 其他 0
+    if result.critical_count:
+        return 2
+    if result.high_count:
+        return 1
+    return 0
 
 
 def _run_scan(args, target: Path, resolved: ScanTarget, output_file: Optional[Path] = None) -> int:
@@ -332,6 +404,21 @@ def _run_scan(args, target: Path, resolved: ScanTarget, output_file: Optional[Pa
         mcp_result = check_mcp_directory(target, mcp_rules, mcp_injection_rules)
         progress(f"完成 MCP 檢查（{len(mcp_result['findings'])} 個發現，{len(mcp_result['tools'])} 個工具）")
 
+    # --all 模式：本地 LLM 模型庫 / LM Studio / Ollama 結構檢查
+    model_result = None
+    if args.all:
+        progress("正在掃描本地模型庫...")
+        from .model_check import scan_model_libraries
+
+        model_result = scan_model_libraries(
+            paths=args.models_path, deep=args.models_deep,
+            extra_extensions=args.models_ext,
+        )
+        progress(
+            f"完成本地模型庫掃描（{model_result.files_scanned} 個檔案，"
+            f"{len(model_result.findings)} 個發現）"
+        )
+
     # Pro 模式：LLM 輔助提示詞注入檢測（F-037）
     llm_result = None
     if args.pro:
@@ -363,6 +450,11 @@ def _run_scan(args, target: Path, resolved: ScanTarget, output_file: Optional[Pa
                     f for f in result.findings
                     if confidence_order.get(f.confidence, 1) >= threshold
                 ]
+        if model_result:
+            model_result.findings = [
+                f for f in model_result.findings
+                if confidence_order.get(f.confidence, 1) >= threshold
+            ]
 
     # 計算綜合評分
     all_findings = []
@@ -372,6 +464,12 @@ def _run_scan(args, target: Path, resolved: ScanTarget, output_file: Optional[Pa
     # 誤報（fp_reason 非空）不計入風險評分
     real_findings = [f for f in all_findings if not getattr(f, "fp_reason", "")]
     overall_grade = calculate_risk_grade(real_findings)
+
+    # 本地模型庫 findings 也計入綜合評級（--all）
+    if model_result and model_result.findings:
+        model_grade = calculate_risk_grade(model_result.findings)
+        if _GRADE_ORDER.get(model_grade, 0) > _GRADE_ORDER.get(overall_grade, 0):
+            overall_grade = model_grade
 
     # 殺手場景決策（F-010）
     # 將 MCP findings 也計入風險評估（F-032）
@@ -387,6 +485,8 @@ def _run_scan(args, target: Path, resolved: ScanTarget, output_file: Optional[Pa
                 line_number=f["line_number"], matched_text=f["matched_text"],
             ))
     all_findings_for_decision = real_findings + mcp_findings_for_grade
+    if model_result:
+        all_findings_for_decision += model_result.findings
     decision = make_install_decision(overall_grade, all_findings_for_decision)
 
     if args.output == "json":
@@ -397,6 +497,9 @@ def _run_scan(args, target: Path, resolved: ScanTarget, output_file: Optional[Pa
         # LLM 結果併入 JSON（F-037）
         if llm_result:
             output["llm_check"] = llm_result
+        # 本地模型庫結果併入 JSON
+        if model_result:
+            output["model_check"] = model_result.to_dict()
         emit_output(json.dumps(output, ensure_ascii=False, indent=2), output_file)
     elif args.output == "sarif":
         all_finding_dicts = []
@@ -434,17 +537,32 @@ def _run_scan(args, target: Path, resolved: ScanTarget, output_file: Optional[Pa
                     "line_number": 1,
                     "matched_text": f.get("location", "")[:80],
                 })
+        # 本地模型庫 findings 也併入 SARIF
+        if model_result:
+            all_finding_dicts.extend(model_result.finding_dicts())
         emit_output(findings_to_sarif_string(all_finding_dicts, str(target)), output_file)
     else:
         report = generate_report(str(target), pi_check, skill_results, overall_grade)
-        # MCP 報告併入 Markdown（F-032）
+        # 附加層（MCP / LLM / 本地模型庫）統一插在原有 footer 之前，
+        # 避免「本報告由 ... 自動生成」出現在章節中間。
+        sections = []
         if mcp_result:
             from .mcp_check import format_mcp_report
-            report = report + "\n---\n\n## 第三層：MCP 依賴檢查\n\n" + format_mcp_report(mcp_result)
-        # LLM 報告併入 Markdown（F-037）
+            sections.append("## 第三層：MCP 依賴檢查\n\n" + format_mcp_report(mcp_result))
         if llm_result:
             from .llm_check import format_llm_report
-            report = report + "\n---\n\n## 第四層：LLM 輔助檢測（Pro）\n\n" + format_llm_report(llm_result)
+            sections.append("## 第四層：LLM 輔助檢測（Pro）\n\n" + format_llm_report(llm_result))
+        if model_result:
+            from .model_check import format_model_report
+            sections.append(format_model_report(model_result))
+        if sections:
+            extra = "\n---\n\n" + "\n---\n\n".join(sections)
+            footer = "\n---\n\n*本報告由"
+            index = report.rfind(footer)
+            report = (
+                report[:index] + extra + report[index:]
+                if index >= 0 else report + extra
+            )
         decision_block = format_decision_block(resolved.display_name, decision)
         report = decision_block + report
         if args.confidence_detail:
@@ -455,7 +573,14 @@ def _run_scan(args, target: Path, resolved: ScanTarget, output_file: Optional[Pa
     record_scan()
 
     grade_to_exit = {"A": 0, "B": 0, "C": 0, "D": 1, "E": 1, "F": 2}
-    return grade_to_exit.get(overall_grade, 0)
+    exit_code = grade_to_exit.get(overall_grade, 0)
+    # 本地模型庫的嚴重度直接反映在退出碼
+    if model_result:
+        if model_result.critical_count:
+            exit_code = max(exit_code, 2)
+        elif model_result.high_count:
+            exit_code = max(exit_code, 1)
+    return exit_code
 
 
 def _probe_web_server(host: str = "127.0.0.1", port: int = 8765, timeout: float = 0.5) -> bool:
@@ -474,19 +599,20 @@ def _probe_web_server(host: str = "127.0.0.1", port: int = 8765, timeout: float 
 FIRST_RUN_MARKER = Path.home() / ".skill-safety-guard" / ".web_first_run"
 
 
-def _auto_launch_web_once(host: str = "127.0.0.1", port: int = 8765) -> None:
+def _auto_launch_web_once(host: str = "127.0.0.1", port: int = 8765, quiet: bool = False) -> None:
     """每次 Skill 調用檢查：首次運行自動啟動 Web，之後僅顯示 URL 提示"""
     if FIRST_RUN_MARKER.exists():
         # 已啟動過，僅提示 URL
         url = f"http://{host}:{port}"
-        if _probe_web_server(host, port):
+        if not quiet and _probe_web_server(host, port):
             print(f"   Web 界面: {url}/")
         return
 
     # 首次運行：啟動 Web 並寫標記
-    print(f"   🛡️ 首次運行，自動啟動 Web 界面…")
-    _cli_welcome_banner(host=host, port=port)
-    _launch_web_server_silent(host=host, port=port)
+    if not quiet:
+        print(f"   🛡️ 首次運行，自動啟動 Web 界面…")
+        _cli_welcome_banner(host=host, port=port)
+    _launch_web_server_silent(host=host, port=port, quiet=quiet)
     try:
         FIRST_RUN_MARKER.parent.mkdir(parents=True, exist_ok=True)
         FIRST_RUN_MARKER.write_text("")
@@ -494,7 +620,9 @@ def _auto_launch_web_once(host: str = "127.0.0.1", port: int = 8765) -> None:
         pass
 
 
-def _launch_web_server_silent(host: str = "127.0.0.1", port: int = 8765) -> int:
+def _launch_web_server_silent(
+    host: str = "127.0.0.1", port: int = 8765, quiet: bool = False
+) -> int:
     """後台啟動 Web 服務器（不阻塞、打開瀏覽器）
 
     與 CLI --web 不同：這個版本不需要 --web 參數，在 Skill 首次調用時自動觸發。
@@ -502,24 +630,26 @@ def _launch_web_server_silent(host: str = "127.0.0.1", port: int = 8765) -> int:
     """
     web_server = Path(__file__).resolve().parent.parent.parent / "web" / "server.py"
     if not web_server.exists():
-        print(f"[ERROR] 找不到 Web 服務器入口: {web_server}", file=sys.stderr)
+        if not quiet:
+            print(f"[ERROR] 找不到 Web 服務器入口: {web_server}", file=sys.stderr)
         return 1
 
     url = f"http://{host}:{port}"
 
     # 探測是否已運行
     if _probe_web_server(host, port):
-        print(f"   Web 界面已在運行: {url}/")
+        if not quiet:
+            print(f"   Web 界面已在運行: {url}/")
         return 0
 
     # 自動開啟瀏覽器
-    import webbrowser
-    try:
-        webbrowser.open(url)
-    except Exception:
-        pass
-
-    print(f"   啟動 Web 界面: {url}/")
+    if not quiet:
+        import webbrowser
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+        print(f"   啟動 Web 界面: {url}/")
     try:
         import subprocess, os
         python = sys.executable
@@ -554,6 +684,7 @@ def _cli_welcome_banner(host: str = "127.0.0.1", port: int = 8765) -> None:
     print("📋 CLI 用法提示：")
     print(f"   python -m skill_safety_guard <路徑|URL>     掃描本地路徑或 GitHub URL")
     print(f"   python -m skill_safety_guard --pi           只檢查 Pi 全局")
+    print(f"   python -m skill_safety_guard --scan-models  只掃描本地 LLM 模型庫")
     print(f"   python -m skill_safety_guard --output json  JSON 輸出")
     print(f"   python -m skill_safety_guard --help         完整幫助")
     print()

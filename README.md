@@ -2,7 +2,7 @@
 
 > **個人開發者安裝 Skill / MCP 前的安全守護者**
 
-[![Version](https://img.shields.io/badge/version-3.11.0-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-3.12.0-orange.svg)]()
 [![Rules](https://img.shields.io/badge/rules-252-blue.svg)]()
 [![Categories](https://img.shields.io/badge/categories-14-green.svg)]()
 [![VulnFeed](https://img.shields.io/badge/vuln%20feed-OSV%2BAVID%2BCAIVD-purple.svg)]()
@@ -30,6 +30,23 @@
 - ⚠️ Pi 版本是否在已知漏洞範圍（CVE-2026-54326 / 54327）
 - 🔒 `auth.json` 文件權限是否過寬
 - 🆕 **本機已安裝的高危服務版本漏洞**（langflow / n8n / flowise / open-webui）
+- 🆕 **本地 LLM 模型庫供應鏈檢查**（GGUF / Safetensors / PyTorch / Ollama / ONNX / Keras / TFLite / LM Studio）
+
+> 🆕 **v3.12.0 亮點：本地 LLM 模型庫供應鏈檢查（Local LLM Model Guard）**
+>
+> 2026-11 Malspark 揭露 Hugging Face 上的惡意 GGUF 模型：攻擊者把 Windows RAT **附加在最後一個張量之後**（載入器永遠不會讀取該區域），再污染 `tokenizer.chat_template`，讓模型在回覆開頭印出 PowerShell 命令，從同一個 `.gguf` 尾端讀出 RAT 並執行。
+>
+> 本版本新增**純靜態**模型庫檢查（不載入模型、不渲染模板、不反序列化）：
+>
+> ```bash
+> safety-check --scan-models                  # 掃描默認模型庫
+> safety-check --scan-models --models-path D:\models
+> safety-check --scan-models --models-deep    # 深掃零尺度量化塊
+> safety-check --scan-models --models-ext .zip # 明確納入一般壓縮檔
+> safety-check ./my-skill --all               # 一併掃描模型庫
+> ```
+>
+> 覆蓋：張量尾端附加資料（PE / ZIP / gzip…）、對齊 padding 藏匿、GGUF+ZIP polyglot、`[SYSTEM DIRECTIVE]` / 工具劫持模板、SSTI gadget、pickle 危險 global、safetensors 尾端資料、Ollama manifest/blob 不一致、ONNX / HDF5 / TFLite / Keras / NPZ / legacy GGML / 未知 `.bin` 的內嵌可執行檔與容器逃逸，以及 Mir2k / timdedid 活動 IOC。
 
 > 🆕 **v3.10.0 亮點：無需登錄的高危後門檢測（CVE-2025-3248 同類）**
 >
@@ -116,6 +133,12 @@ python -m skill_safety_guard ./my-skill
 # 掃描 Pi 全局（含本機 langflow / n8n / flowise / open-webui 高危服務版本檢查）
 python -m skill_safety_guard --pi
 
+# 掃描本機 LLM 模型庫（LM Studio / Hugging Face / Ollama / Jan / GPT4All）
+python -m skill_safety_guard --scan-models
+
+# 指定模型目錄 + 深掃零尺度量化塊
+python -m skill_safety_guard --scan-models --models-path D:\models --models-deep
+
 # JSON 輸出（給其他工具用）
 python -m skill_safety_guard ./my-skill --output json
 
@@ -192,7 +215,7 @@ safety-check --vuln-sources
 
 ---
 
-## 檢測能力（v3.11.0 / 252 條規則 / 14 類檢測 + 本地服務 CVE 檢查）
+## 檢測能力（v3.12.0 / 252 條規則 / 14 類檢測 + 本地服務 CVE 檢查 + 本地模型庫結構檢查）
 
 ### 🚨 關鍵系統參數修改（最高優先級）
 
@@ -296,6 +319,29 @@ safety-check --vuln-sources
 > 按包名過濾比對，避免跨包誤報；每日同步只保留 high/critical 且有明確修復版本的條目。
 > ComfyUI 因不走 pip/npm 安裝、本機版本無法可靠探測，暫未納入。
 
+### 🧠 本地 LLM 模型庫檢查（v3.12.0 新增）
+
+> 純靜態：不載入模型、不渲染 Jinja 模板、不反序列化 pickle。
+> 背景：[Malspark — Malicious GGUF models on Hugging Face](https://malspark.com/blog/malicious-gguf-models-hugging-face/)
+
+| 檔案 / 位置 | 檢查項 |
+|------------|--------|
+| **GGUF** | 最後張量後的附加資料（`MZ` PE / ZIP / gzip / xz / 7z…）、對齊 padding 非零資料、GGUF+ZIP polyglot、權重截斷、未支援型別提示 |
+| **GGUF 兼容性** | 未知版本（如 v4）以 v3 佈局嘗試解析；未知中繼資料 / 張量型別不再直接報 invalid，改以降級提示 + 通用尾端簽名檢查 |
+| **GGUF 模板** | `tokenizer.chat_template` / `tokenizer.chat_template.*`：SSTI gadget、`eval/exec`、PowerShell / shell、檔案讀寫、解壓縮 / Base64、登錄持久化、憑證 / 錢包關鍵字、隱藏指令、Agent 工具劫持、可執行檔 URL、條件觸發分支 |
+| **GGUF 深掃**（`--models-deep`） | 零尺度 Q8_0 / Q4_0 量化塊中的檔案簽名 / 可讀文字 / IOC、Q8_0 負零尺度 |
+| **Safetensors** | 標頭長度 / JSON / `data_offsets` 驗證、張量範圍重疊、尾端附加資料、偽裝成 safetensors 的 pickle |
+| **PyTorch / pickle** | 用 `pickletools.genops` 讀 opcode（絕不 `pickle.load`）：`os.system` / `subprocess.Popen` / `builtins.eval` 等危險 global、marshal/codecs 混淆、ZIP 路徑穿越、TorchScript `code/` |
+| **通用 / 新格式** | ONNX / CoreML / Paddle protobuf、HDF5 / Keras `.h5`、TFLite、NumPy `.npy` / `.npz`、legacy GGML、TensorRT `.engine` / `.plan`、未知 `.bin`：魔數分類、內嵌 / 尾端 PE / ELF / Mach-O、可解壓封存、external_data 逃逸路徑 / URL、IOC 與模板字串 |
+| **容器** | ZIP / tar / tar.gz / tar.bz2 / tar.xz / `.keras` / `.npz`：路徑穿越、symlink 逃逸、夾帶 `.py` / `.ps1` / `.exe`、ZIP overlay、容器內 pickle / 模板 |
+| **Ollama** | manifest JSON、digest 格式（防路徑穿越）、blob 大小比對、`model` / `template` / `system` layer 內容分析 |
+| **IOC** | Mir2k / timdedid 活動字串（ollie RAT、Phantom / MetaMask、`technoarteng.com`、`value.ps1`、`[SYSTEM DIRECTIVE]` …） |
+
+默認模型庫位置定義在 [`src/skill_safety_guard/rules/local_models.yaml`](src/skill_safety_guard/rules/local_models.yaml)，
+亦支援 `HF_HOME` / `HUGGINGFACE_HUB_CACHE` / `OLLAMA_MODELS` 環境變數。
+
+**退出碼**：critical → `2`、high → `1`、其餘 `0`。
+
 ---
 
 ## 路線圖
@@ -321,7 +367,9 @@ safety-check --vuln-sources
 | **v3.7.0** | ✅ 已完成 | Pi 擴展攔截（B-001）+ Web 後端實現（C-006）|
 | **v3.8.0** | ✅ 已完成 | 原生檔案刪除檢測（+14 規則）+ OWASP Top 10 程式碼模式（+19 規則）+ 技能首次調用自動啟動 Web |
 | **v3.9.0** | ✅ 已完成 | 多框架配置 + CI/CD + Docker/K8s 安全（+28 規則）|
-| **v3.10.0** | 🚀 最新 | **本地高危服務 CVE 檢查**——CVE-2025-3248（Langflow 無需登錄 RCE）同類漏洞檢測，覆蓋 langflow / open-webui / n8n / flowise（漏洞庫 4 → 308 條）|
+| **v3.10.0** | ✅ 已完成 | **本地高危服務 CVE 檢查**——langflow / open-webui / n8n / flowise（漏洞庫 4 → 308 條）|
+| **v3.11.0** | ✅ 已完成 | 工作區外洩檢測（Workspace Exfiltration Guard）靜態層 R1–R8 + 可選 Windows 運行時守禦 |
+| **v3.12.0** | 🚀 最新 | **本地 LLM 模型庫供應鏈檢查**——GGUF 尾端 payload / 模板注入 / pickle / safetensors / Ollama，`--scan-models` 與 `--all` |
 | v4.0 | 📋 規劃 | MCP 代理網關 + 多框架深度整合 |
 
 詳細規劃見 [`docs/PRD_v4_聚焦个人开发者版.MD`](docs/PRD_v4_聚焦个人开发者版.MD)。

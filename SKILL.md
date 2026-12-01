@@ -1,13 +1,13 @@
 ---
 name: skill-safety-guard
-description: 個人開發者安裝 Skill/MCP 前的安全守護者。掃描 Skill 中的憑證洩露、危險 Shell、原生代碼刪除（Rust/Python/Go/PS）、OWASP 程式碼模式（SQL 注入/SSRF/命令注入）、多框架配置（Windsurf/Copilot/Docker/K8s）、CI/CD 安全（GitHub Actions/Jenkinsfile），檢查 Pi Agent 全局安全狀態（CVE 版本 + auth.json 權限），並檢測本機已安裝的高危服務版本漏洞（langflow/n8n/flowise/open-webui）；新增工作區外洩檢測（Workspace Exfiltration Guard 靜態層，覆蓋 ZCode 外洩方案 R1–R8 指紋）。
+description: 個人開發者安裝 Skill/MCP 前的安全守護者。掃描 Skill 中的憑證洩露、危險 Shell、原生代碼刪除（Rust/Python/Go/PS）、OWASP 程式碼模式（SQL 注入/SSRF/命令注入）、多框架配置（Windsurf/Copilot/Docker/K8s）、CI/CD 安全（GitHub Actions/Jenkinsfile），檢查 Pi Agent 全局安全狀態（CVE 版本 + auth.json 權限），檢測本機已安裝的高危服務版本漏洞（langflow/n8n/flowise/open-webui）；新增工作區外洩檢測（Workspace Exfiltration Guard 靜態層，覆蓋 ZCode 外洩方案 R1–R8 指紋），以及本地 LLM 模型庫供應鏈檢查（GGUF 尾端 payload / chat template 注入 / pickle / safetensors / Ollama / ONNX / HDF5 / TFLite / Keras / legacy GGML / 未知格式通用檢查，含 LM Studio 與 Hugging Face 快取）。
 license: MIT
 allowed-tools:
   - Read
   - Bash
   - Edit
 metadata:
-  version: 3.11.0
+  version: 3.12.0
   author: Wahero
 ---
 
@@ -21,6 +21,7 @@ metadata:
 - 用戶說「安裝這個 Skill / 掃描這個 Skill / 這個 MCP 安全嗎 / 裝之前幫我檢查」
 - 用戶貼出一個 GitHub 倉庫、本地資料夾路徑，要求在接入前評估風險
 - 用戶要求檢查本機 Agent 全局安全狀態（版本漏洞 / 憑證權限 / 已裝高危服務）
+- 用戶問「這個模型安全嗎 / 下載的 GGUF 有沒有問題 / LM Studio 模型庫安全嗎」，或要求檢查本機 LLM 模型
 
 ## 使用方法（通用，適用任何支援 Agent Skills 的環境）
 
@@ -44,7 +45,10 @@ python <skill-dir>/scripts/safety-check <目標路徑或 GitHub URL>
 | `safety-check <url>` | 掃描遠端 Skill，**自動生成 MD 報告到當前目錄** |
 | `safety-check <url> --output-file <path>` | 掃描遠端 Skill 並指定報告路徑 |
 | `safety-check --pi` | 只掃描 Pi Agent 全局 |
-| `safety-check --all` | 完整掃描（Pi 全局 + Skill 內容 + 依賴） |
+| `safety-check --all` | 完整掃描（Pi 全局 + Skill 內容 + MCP + 本地模型庫） |
+| `safety-check --scan-models` | 只掃描本地 LLM 模型庫（GGUF / Safetensors / PyTorch / Ollama / ONNX / Keras / TFLite / legacy GGML / 未知 `.bin`） |
+| `safety-check --models-path <dir>` | 指定模型目錄（可重複） |
+| `safety-check --models-deep` | 深掃零尺度量化塊（較慢） |
 | `safety-check --chk-myself <path>` | 包含掃描本工具自身；**默認自動跳過自身**，避免自掃誤報 |
 | `safety-check --output json` | JSON 輸出 |
 | `safety-check --report-fp <id>` | 報告誤報 |
@@ -125,6 +129,7 @@ python <skill-dir>/scripts/safety-check <target>
 三層掃描：
   ① Agent 全局（Pi 版本 + auth.json 權限；可選）
   ①' 本地高危服務（langflow / n8n / flowise / open-webui 已裝版本 CVE 檢查）
+  ①'' 本地 LLM 模型庫（GGUF 尾端 / 模板注入 / pickle / safetensors / Ollama；--scan-models 或 --all）
   ② Skill 內容（憑證 + Shell + 路徑 + Unicode + 注入）
   ③ Skill 依賴（MCP 服務器）
    ↓
@@ -135,15 +140,30 @@ Markdown 風險報告（帶風險等級 + 修復建議 + 置信度標記）
 > 因此 Skill 被安裝到任意位置都能正確運行，**同一份代碼無需複製第二遍**。
 > 若已 `pip install -e .`，也可直接用 `python -m skill_safety_guard <target>`。
 
+## 本地 LLM 模型庫檢查（v3.12.0）
+
+> 背景：2026-11 Malspark 揭露 Hugging Face 上的惡意 GGUF——RAT 藏在最後一個張量之後，
+> 並污染 `tokenizer.chat_template` 讓模型叫 Agent 執行 PowerShell。
+
+- **純靜態**：不載入模型、不渲染 Jinja、不反序列化 pickle
+- **支援格式**：GGUF、Safetensors、PyTorch / pickle、Ollama；ONNX / CoreML / Paddle protobuf、HDF5 / Keras、TFLite、NumPy `.npy` / `.npz`、legacy GGML、TensorRT、未知 `.bin` 走通用結構檢查
+- **容器檢查**：ZIP / tar / `.keras` / `.npz` 的路徑穿越、symlink 逃逸、夾帶程式碼、ZIP overlay
+- **新格式兼容**：未知 GGUF 版本 / 中繼資料 / 張量型別降級為通用尾端簽名檢查，不再直接報 invalid
+- **默認位置**：LM Studio、Hugging Face Hub 快取、Ollama、Jan、GPT4All、text-generation-webui、llama.cpp
+- **指定目錄**：`--models-path`（可重複）
+- **額外容器**：`--models-ext .zip` / `.tar.gz`（可重複；一般壓縮檔預設不納入）
+- **深掃**：`--models-deep` 檢查零尺度 Q8_0 / Q4_0 塊（實驗室向量，較慢）
+- **退出碼**：critical `2` / high `1`
+
 ## 安全保證
 
-- **純靜態分析**——不下載依賴、不執行 Skill 代碼
+- **純靜態分析**——不下載依賴、不執行 Skill 代碼、不載入模型權重
 - **白名單機制**——已知的誤報模式自動過濾
 - **置信度分級**——🔴 高 / 🟡 中 / 🟢 低，避免噪音淹沒重要問題
 - **規則庫開源**——社區可審計、可貢獻
 
 ## 當前狀態
 
-**v3.10.0**（246 規則 / 13 類檢測 / 自掃 SAFE）：OWASP Top 10 + 原生檔案刪除 + 多框架配置 + CI/CD 安全 + Docker/K8s 安全 + Web UI 自動啟動 + 每日漏洞庫更新 + PR 安全審計 CI + **本地高危服務 CVE 檢查**（langflow/n8n/flowise/open-webui，如 CVE-2025-3248 Langflow 未授權 RCE）。
+**v3.12.0**（252 規則 / 14 類檢測 + 本地服務 CVE 檢查 + 本地模型庫結構檢查 / 自掃 SAFE）：OWASP Top 10 + 原生檔案刪除 + 多框架配置 + CI/CD 安全 + Docker/K8s 安全 + Web UI 自動啟動 + 每日漏洞庫更新 + PR 安全審計 CI + 工作區外洩檢測 + **本地 LLM 模型庫供應鏈檢查**（GGUF / Safetensors / PyTorch / Ollama + ONNX / HDF5 / TFLite / Keras / NPZ / legacy GGML / 未知格式通用檢查）。
 
 完整用法見 `USAGE.md`，路線圖見 `README.md` / `CHANGELOG.md`。

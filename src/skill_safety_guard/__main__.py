@@ -16,4 +16,4 @@ from .cli import main
 
 if __name__ == "__main__":
     _setup_utf8_stdio()
-    main()
+    sys.exit(main())
