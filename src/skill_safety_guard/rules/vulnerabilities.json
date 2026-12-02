@@ -1,7 +1,7 @@
 {
   "_comment": "由 OSV.dev 權威源自動更新（含手工種子條目）",
   "_schema_version": "1.0",
-  "_last_updated": "2026-12-01 14:44 UTC",
+  "_last_updated": "2026-12-02 20:28 UTC",
   "_source": "OSV.dev authoritative",
   "vulnerabilities": [
     {
@@ -1544,6 +1544,28 @@
       "withdrawn": null
     },
     {
+      "cve_id": "CVE-2024-8053",
+      "osv_id": "GHSA-9vf8-xgwm-97r8",
+      "package": "open-webui",
+      "affected_below": "0.5.13",
+      "affected_ranges": [
+        [
+          "0",
+          "0.5.13"
+        ]
+      ],
+      "affected_versions": [
+        "<0.5.13"
+      ],
+      "severity": "high",
+      "confidence": "high",
+      "description": "Open WebUI lacks authentication for the `api/v1/utils/pdf` endpoint",
+      "remediation": "升級至 0.5.13+",
+      "source": "OSV",
+      "published": "2025-03-20T12:32:47Z",
+      "withdrawn": null
+    },
+    {
       "cve_id": "CVE-2026-44555",
       "osv_id": "GHSA-9vvh-qmjx-p4q8",
       "package": "open-webui",
@@ -2411,28 +2433,6 @@
       "remediation": "升級至 0.5.13+",
       "source": "OSV",
       "published": "2026-07-07T14:34:56.331499Z",
-      "withdrawn": null
-    },
-    {
-      "cve_id": "CVE-2024-8053",
-      "osv_id": "PYSEC-2026-1725",
-      "package": "open-webui",
-      "affected_below": "0.5.13",
-      "affected_ranges": [
-        [
-          "0",
-          "0.5.13"
-        ]
-      ],
-      "affected_versions": [
-        "<0.5.13"
-      ],
-      "severity": "high",
-      "confidence": "high",
-      "description": "Open WebUI lacks authentication for the `api/v1/utils/pdf` endpoint",
-      "remediation": "升級至 0.5.13+",
-      "source": "OSV",
-      "published": "2026-07-07T14:34:57.046741Z",
       "withdrawn": null
     },
     {
@@ -4634,10 +4634,24 @@
         [
           "2.10.0",
           "2.10.1"
+        ],
+        [
+          "0",
+          "1.59.16"
+        ],
+        [
+          "2.0.0",
+          "2.9.1"
+        ],
+        [
+          "2.10.0",
+          "2.10.1"
         ]
       ],
       "affected_versions": [
+        "<1.59.16",
         "<1.123.22",
+        "<2.9.1",
         "<2.9.3",
         "<2.10.1"
       ],
@@ -5659,14 +5673,28 @@
         [
           "2.10.0",
           "2.10.1"
+        ],
+        [
+          "0",
+          "1.120.9"
+        ],
+        [
+          "2.0.0",
+          "2.9.1"
+        ],
+        [
+          "2.10.0",
+          "2.10.1"
         ]
       ],
       "affected_versions": [
+        "<1.120.9",
         "<1.123.22",
+        "<2.9.1",
         "<2.9.3",
         "<2.10.1"
       ],
-      "severity": "critical",
+      "severity": "high",
       "confidence": "high",
       "description": "n8n: Expression Sandbox Escape Leads to RCE",
       "remediation": "升級至 2.10.1+",
@@ -5772,14 +5800,28 @@
         [
           "2.10.0",
           "2.10.1"
+        ],
+        [
+          "0",
+          "1.121.15"
+        ],
+        [
+          "2.0.0",
+          "2.9.1"
+        ],
+        [
+          "2.10.0",
+          "2.10.1"
         ]
       ],
       "affected_versions": [
+        "<1.121.15",
         "<1.123.22",
+        "<2.9.1",
         "<2.9.3",
         "<2.10.1"
       ],
-      "severity": "critical",
+      "severity": "high",
       "confidence": "high",
       "description": "n8n has Potential Remote Code Execution via Merge Node",
       "remediation": "升級至 2.10.1+",
